@@ -260,10 +260,10 @@ You must fully embody this agent's persona and follow all activation instruction
 
     let body;
     if (workflowFile.endsWith('.yaml')) {
-      // Pattern B: YAML-based workflows — use workflow engine
+      // Pattern B: Workflow runner-backed execution
       body = `${configLine}
-2. Load the workflow engine at {project-root}/${this.bmadFolderName}/core/tasks/workflow.xml
-3. Load and execute the workflow configuration at {project-root}/${workflowFile} using the engine from step 2`;
+2. Load the workflow runner at {project-root}/${this.bmadFolderName}/core/tasks/workflow.md
+3. Load and execute the workflow configuration at {project-root}/${workflowFile} using workflow-config`;
     } else if (workflowFile.endsWith('.xml')) {
       // Pattern A variant: XML tasks — load and execute directly
       body = `${configLine}
@@ -454,7 +454,7 @@ tools: ${toolsStr}
 - **Workflow definitions**: \`${bmad}/bmm/workflows/\` (organized by phase)
 - **Core tasks**: \`${bmad}/core/tasks/\` (help, editorial review, indexing, sharding, adversarial review)
 - **Core workflows**: \`${bmad}/core/workflows/\` (brainstorming, party-mode, advanced-elicitation)
-- **Workflow engine**: \`${bmad}/core/tasks/workflow.xml\` (executes YAML-based workflows)
+- **Workflow runner**: \`${bmad}/core/tasks/workflow.md\` (executes workflow definitions via \`workflow-config\`)
 - **Module configuration**: \`${bmad}/bmm/config.yaml\`
 - **Core configuration**: \`${bmad}/core/config.yaml\`
 - **Agent manifest**: \`${bmad}/_config/agent-manifest.csv\`
@@ -467,7 +467,7 @@ tools: ${toolsStr}
 - Always load \`${bmad}/bmm/config.yaml\` before any agent activation or workflow execution
 - Store all config fields as session variables: \`{user_name}\`, \`{communication_language}\`, \`{output_folder}\`, \`{planning_artifacts}\`, \`{implementation_artifacts}\`, \`{project_knowledge}\`
 - MD-based workflows execute directly — load and follow the \`.md\` file
-- YAML-based workflows require the workflow engine — load \`workflow.xml\` first, then pass the \`.yaml\` config
+- Workflow executions that require the runner should load \`workflow.md\` first, then pass \`workflow-config\`
 - Follow step-based workflow execution: load steps JIT, never multiple at once
 - Save outputs after EACH step when using the workflow engine
 - The \`{project-root}\` variable resolves to the workspace root at runtime

@@ -4,12 +4,16 @@ const csv = require('csv-parse/sync');
 const prompts = require('../../../../lib/prompts');
 const { toColonPath, toDashPath, customAgentColonName, customAgentDashName, BMAD_FOLDER_NAME } = require('./path-utils');
 
+function escapeRegex(value) {
+  return String(value).replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
+}
+
 /**
  * Generates command files for each workflow in the manifest
  */
 class WorkflowCommandGenerator {
   constructor(bmadFolderName = BMAD_FOLDER_NAME) {
-    this.templatePath = path.join(__dirname, '../templates/workflow-command-template.md');
+    this.templatePath = path.join(__dirname, '../templates/workflow-commander.md');
     this.bmadFolderName = bmadFolderName;
   }
 
@@ -67,29 +71,9 @@ class WorkflowCommandGenerator {
 
     for (const workflow of allWorkflows) {
       const commandContent = await this.generateCommandContent(workflow, bmadDir);
-      // Calculate the relative workflow path (e.g., bmm/workflows/4-implementation/sprint-planning/workflow.yaml)
-      let workflowRelPath = workflow.path || '';
-      // Normalize path separators for cross-platform compatibility
-      workflowRelPath = workflowRelPath.replaceAll('\\', '/');
-      // Remove _bmad/ prefix if present to get relative path from project root
-      // Handle both absolute paths (/path/to/_bmad/...) and relative paths (_bmad/...)
-      if (workflowRelPath.includes('_bmad/')) {
-        const parts = workflowRelPath.split(/_bmad\//);
-        if (parts.length > 1) {
-          workflowRelPath = parts.slice(1).join('/');
-        }
-      } else if (workflowRelPath.includes('/src/')) {
-        // Normalize source paths (e.g. .../src/bmm/...) to relative module path (e.g. bmm/...)
-        const match = workflowRelPath.match(/\/src\/([^/]+)\/(.+)/);
-        if (match) {
-          workflowRelPath = `${match[1]}/${match[2]}`;
-        }
-      }
-      // Determine if this is a YAML workflow (use normalized path which is guaranteed to be a string)
-      const isYamlWorkflow = workflowRelPath.endsWith('.yaml') || workflowRelPath.endsWith('.yml');
+      const workflowRelPath = this.mapSourcePathToModuleRelative(workflow.path);
       artifacts.push({
         type: 'workflow-command',
-        isYamlWorkflow: isYamlWorkflow, // For template selection
         name: workflow.name,
         description: workflow.description || `${workflow.name} workflow`,
         module: workflow.module,
@@ -124,32 +108,9 @@ class WorkflowCommandGenerator {
    * Generate command content for a workflow
    */
   async generateCommandContent(workflow, bmadDir) {
-    // Determine template based on workflow file type
-    const isMarkdownWorkflow = workflow.path.endsWith('workflow.md');
-    const templateName = isMarkdownWorkflow ? 'workflow-commander.md' : 'workflow-command-template.md';
-    const templatePath = path.join(path.dirname(this.templatePath), templateName);
-
-    // Load the appropriate template
-    const template = await fs.readFile(templatePath, 'utf8');
-
-    // Convert source path to installed path
-    // From: /Users/.../src/bmm/workflows/.../workflow.yaml
-    // To: {project-root}/_bmad/bmm/workflows/.../workflow.yaml
-    let workflowPath = workflow.path;
-
-    // Extract the relative path from source
-    if (workflowPath.includes('/src/bmm/')) {
-      // bmm is directly under src/
-      const match = workflowPath.match(/\/src\/bmm\/(.+)/);
-      if (match) {
-        workflowPath = `${this.bmadFolderName}/bmm/${match[1]}`;
-      }
-    } else if (workflowPath.includes('/src/core/')) {
-      const match = workflowPath.match(/\/src\/core\/(.+)/);
-      if (match) {
-        workflowPath = `${this.bmadFolderName}/core/${match[1]}`;
-      }
-    }
+    // Load the workflow command template
+    const template = await fs.readFile(this.templatePath, 'utf8');
+    const workflowPath = this.mapSourcePathToInstalled(workflow.path);
 
     // Replace template variables
     return template
@@ -217,10 +178,17 @@ class WorkflowCommandGenerator {
 ## Execution
 
 When running any workflow:
-1. LOAD {project-root}/${this.bmadFolderName}/core/tasks/workflow.xml
-2. Pass the workflow path as 'workflow-config' parameter
-3. Follow workflow.xml instructions EXACTLY
-4. Save outputs after EACH section
+1. Resolve loader paths:
+   - Primary: {project-root}/${this.bmadFolderName}/core/tasks/workflow.md
+   - Optional dev fallback: {project-root}/src/core/tasks/workflow.md (only if it exists and is readable)
+2. Check the primary path exists and is readable before loading
+3. If primary is missing/unreadable, log a warning with the primary path and error
+4. Only if the dev fallback exists and is readable, try the fallback path; otherwise skip it
+5. If no readable loader is found, log an error with all attempted readable paths and stop
+6. LOAD the resolved workflow loader file
+7. Pass the workflow path as 'workflow-config' parameter
+8. Follow workflow.md instructions EXACTLY
+9. Save outputs after EACH section
 
 ## Modes
 - Normal: Full interaction
@@ -231,21 +199,65 @@ When running any workflow:
   }
 
   transformWorkflowPath(workflowPath) {
-    let transformed = workflowPath;
+    return this.mapSourcePathToInstalled(workflowPath, true);
+  }
 
-    if (workflowPath.includes('/src/bmm/')) {
-      const match = workflowPath.match(/\/src\/bmm\/(.+)/);
-      if (match) {
-        transformed = `{project-root}/${this.bmadFolderName}/bmm/${match[1]}`;
-      }
-    } else if (workflowPath.includes('/src/core/')) {
-      const match = workflowPath.match(/\/src\/core\/(.+)/);
-      if (match) {
-        transformed = `{project-root}/${this.bmadFolderName}/core/${match[1]}`;
-      }
+  mapSourcePathToModuleRelative(sourcePath) {
+    const mapped = this.mapSourcePathToInstalled(sourcePath, false);
+    if (!mapped) {
+      return mapped;
     }
 
-    return transformed;
+    const normalized = String(mapped).replaceAll('\\', '/');
+
+    // Typical installed path -> strip BMAD root prefix for templates that prepend it.
+    if (normalized.startsWith(`${this.bmadFolderName}/`)) {
+      return normalized.slice(`${this.bmadFolderName}/`.length);
+    }
+
+    // Absolute path containing the configured BMAD root folder.
+    const folderPattern = new RegExp(`(?:^|\\/)${escapeRegex(this.bmadFolderName)}\\/(.+)`);
+    const folderMatch = normalized.match(folderPattern);
+    if (folderMatch) {
+      return folderMatch[1];
+    }
+
+    return normalized;
+  }
+
+  mapSourcePathToInstalled(sourcePath, includeProjectRootPrefix = false) {
+    if (!sourcePath) {
+      return sourcePath;
+    }
+
+    const normalized = sourcePath.replaceAll('\\', '/');
+    const srcMatch = normalized.match(/(?:^|\/)src\/([^/]+)\/(.+)/);
+    if (srcMatch) {
+      const mapped = `${this.bmadFolderName}/${srcMatch[1]}/${srcMatch[2]}`;
+      return includeProjectRootPrefix ? `{project-root}/${mapped}` : mapped;
+    }
+
+    if (normalized.includes('_bmad/')) {
+      const parts = normalized.split(/_bmad\//);
+      const relative = parts.at(-1);
+      const mapped = `${this.bmadFolderName}/${relative}`;
+      return includeProjectRootPrefix ? `{project-root}/${mapped}` : mapped;
+    }
+
+    // Handle absolute paths that already include the configured BMAD folder
+    // (e.g., /tmp/project/mybmad/bmm/workflows/...).
+    const folderPattern = new RegExp(`(?:^|\\/)${escapeRegex(this.bmadFolderName)}\\/(.+)`);
+    const folderMatch = normalized.match(folderPattern);
+    if (folderMatch) {
+      const mapped = `${this.bmadFolderName}/${folderMatch[1]}`;
+      return includeProjectRootPrefix ? `{project-root}/${mapped}` : mapped;
+    }
+
+    if (normalized.startsWith(`${this.bmadFolderName}/`)) {
+      return includeProjectRootPrefix ? `{project-root}/${normalized}` : normalized;
+    }
+
+    return sourcePath;
   }
 
   async loadWorkflowManifest(bmadDir) {
@@ -291,7 +303,7 @@ When running any workflow:
    * Write workflow command artifacts using dash format (NEW STANDARD)
    * Creates flat files like: bmad-bmm-correct-course.md
    *
-   * Note: Workflows do NOT have bmad-agent- prefix - only agents do.
+   * Note: Workflows do NOT have .agent.md suffix - only agents do.
    *
    * @param {string} baseCommandsDir - Base commands directory for the IDE
    * @param {Array} artifacts - Workflow artifacts
